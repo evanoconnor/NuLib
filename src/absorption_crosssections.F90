@@ -334,6 +334,8 @@ subroutine total_absorption_opacities(neutrino_species,neutrino_energy,absorptio
   real*8 :: mu_nu_eq !neutrino equilibrium chemical potential
   real*8 :: expterm,inverse_bottom !to calculate stimulated absorption
   real*8 :: eta_pn, eta_np ! terms for final state blocking
+  real*8 :: blockx ! matter_muhat0/T, argument of the blocking terms
+  real*8 :: blockr ! n_p/n_n - 1, numerator of the eta_np blocking term
 
   
   !function declarations
@@ -364,15 +366,36 @@ subroutine total_absorption_opacities(neutrino_species,neutrino_energy,absorptio
   !final state nucleon blocking
   !some low density, low temperature regions give issues with nucleon blocking, so if rho<1e11, assume no nulceon blocking
   if (do_breunn_final_state_nucleon_blocking_abs.and.eos_variables(rhoindex).ge.1.0d11) then
-     !final state neutron blocking, C14
-     eta_np = neutron_number_density* &! # neutons/cm^3
-          max(0.0d0,(proton_number_density/neutron_number_density-1.0d0)/ & !final state proton blocking, =1 if blocking is irrelevant
-          (exp(-matter_muhat0/eos_variables(tempindex))-1.0d0)) !Bruenn 1985, Eq. C14
-     
-     !final state proton blocking, C14 with n swapped with p
-     eta_pn = proton_number_density* & ! # protons/cm^3
-          max(0.0d0,(neutron_number_density/proton_number_density-1.0d0)/ & !final state neutron blocking, =1 if blocking is irrelevant
-          (exp(matter_muhat0/eos_variables(tempindex))-1.0d0)) !Bruenn 1985, Eq. C14, with n and p switched
+     !Bruenn 1985, Eq. C14: eta_np = (n_p - n_n)/(exp(-muhat0/T) - 1).
+     !For nearly symmetric matter (Ye ~ 0.5) the numerator (from Xp,
+     !Xn) and the denominator (from muhat) are both tiny and only
+     !consistent to the accuracy of the EOS table; they can then differ
+     !in sign (eta = 0 under the old max(0,...), absorption and
+     !emission floored) or give noise. For SFHo at 1e11-1e13 g/cm^3,
+     !where the ratio eta_np/n_n should be ~1, it is pure noise for
+     !|muhat0/T| < 0.03 (5-95%: -6 to 7.5) and reliable above 0.1
+     !(0.89-1.02). Use the formula only when |muhat0/T| > 0.1 and
+     !numerator and denominator have the same sign, else the
+     !non-degenerate limit eta_np = n_n (n_p/n_n = exp(-muhat0/T) gives
+     !a ratio of 1). Blocking can only reduce the effective target
+     !density, so cap eta_np at n_n (and eta_pn at n_p). For degenerate
+     !symmetric matter (rho >~ 1e14) the true limit, T dn/dmu, is
+     !below n_n, so this overestimates the opacity there.
+     blockx = matter_muhat0/eos_variables(tempindex)
+     blockr = proton_number_density/neutron_number_density - 1.0d0
+     if (abs(blockx).gt.0.1d0 .and. blockr*(-blockx).gt.0.0d0) then
+        !final state neutron blocking, C14
+        eta_np = min(neutron_number_density, &
+             neutron_number_density*blockr/(exp(-blockx)-1.0d0)) ! # neutrons/cm^3
+        !final state proton blocking, C14 with n swapped with p:
+        !n_p*(n_n/n_p - 1) = -n_n*blockr
+        eta_pn = min(proton_number_density, &
+             -neutron_number_density*blockr/(exp(blockx)-1.0d0)) ! # protons/cm^3
+     else
+        !ill conditioned: non-degenerate limit, no blocking
+        eta_np = neutron_number_density
+        eta_pn = proton_number_density
+     endif
   else
      !no final state blocking
      eta_np = neutron_number_density
